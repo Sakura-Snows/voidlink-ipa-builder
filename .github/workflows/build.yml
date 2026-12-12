@@ -1,0 +1,80 @@
+name: Build VoidLink IPA
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  iphone:
+    name: iPhone · Release · unsigned
+    runs-on: macos-26
+    timeout-minutes: 35
+    steps:
+      - name: Fetch VoidLink and its pinned submodules
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: The-Fried-Fish/VoidLink-previously-moonlight-zwm
+          ref: Integration
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Record the source and check the Metal compiler
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/out"
+          {
+            echo "VoidLink for iPhone / Release / unsigned"
+            echo "Source: https://github.com/The-Fried-Fish/VoidLink-previously-moonlight-zwm/tree/$(git rev-parse HEAD)"
+            echo "Build: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            xcodebuild -version
+            git submodule status --recursive
+          } | tee "$RUNNER_TEMP/out/Source.txt"
+          cp LICENSE.txt "$RUNNER_TEMP/out/LICENSE.txt"
+          if ! xcrun --sdk iphoneos metal -v; then
+            xcodebuild -downloadComponent metalToolchain
+            xcrun --sdk iphoneos metal -v
+          fi
+
+      - name: Archive the iOS device target without signing
+        run: |
+          set -euo pipefail
+          xcodebuild -quiet -project VoidLink.xcodeproj -scheme VoidLink \
+            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/VoidLink.xcarchive" archive \
+            CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" CODE_SIGN_ENTITLEMENTS=""
+
+      - name: Verify the app and package it for sideloading
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          mkdir Payload
+          ditto VoidLink.xcarchive/Products/Applications/VoidLink.app Payload/VoidLink.app
+          app=Payload/VoidLink.app
+          plist="$app/Info.plist"
+          plutil -lint "$plist"
+          test "$(plutil -extract DTPlatformName raw "$plist")" = iphoneos
+          test "$(plutil -extract CFBundlePackageType raw "$plist")" = APPL
+          exe="$app/$(plutil -extract CFBundleExecutable raw "$plist")"
+          test -x "$exe"
+          xcrun lipo "$exe" -verify_arch arm64
+          test ! -e "$app/embedded.mobileprovision"
+          test ! -e "$app/_CodeSignature"
+          zip -qry out/VoidLink.ipa Payload
+          unzip -tq out/VoidLink.ipa
+          {
+            echo '### VoidLink.ipa · iOS arm64 · Release'
+            cat out/Source.txt
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload IPA with license and exact source reference
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: VoidLink-iOS-Release
+          path: ${{ runner.temp }}/out/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
