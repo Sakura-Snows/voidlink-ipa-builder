@@ -62,25 +62,23 @@ jobs:
             echo '::warning::The simulator reported a data migration failure. Checking actual app launch.'
           fi
 
-      - name: Launch VoidLink and capture the active panel
+      - name: Launch VoidLink and capture each Duo panel
         timeout-minutes: 6
         run: |
           set -euo pipefail
           bundle=$(plutil -extract CFBundleIdentifier raw "$APP/Info.plist")
           xcrun simctl install "$SIM" "$APP"
-          launch=$(xcrun simctl launch "$SIM" "$bundle")
+          launch=$(xcrun simctl launch "$SIM" "$bundle" -AppleLanguages '(zh-Hans)' -AppleLocale zh_CN)
           echo "$launch"
           echo "LAUNCHED=true" >> "$GITHUB_ENV"
-          sleep 8
+          sleep 12
           mkdir -p "$RUNNER_TEMP/preview"
           cd "$RUNNER_TEMP/preview"
-          xcrun simctl io "$SIM" screenshot active.png
-          for display in 1 3; do
-            xcrun simctl io "$SIM" screenshot --display="$display" "display-$display.png" \
-              || echo "::warning::Panel $display unavailable"
-          done
-          kill -0 "${launch##*: }"
+          # simctl cannot auto-select the active screen on a dual-display device.
+          xcrun simctl io "$SIM" screenshot --display=3 inner.png
+          xcrun simctl io "$SIM" screenshot --display=1 outer.png
           sips -g pixelWidth -g pixelHeight *.png
+          kill -0 "${launch##*: }"
 
       - name: Upload simulator screenshots
         if: always() && env.LAUNCHED == 'true'
