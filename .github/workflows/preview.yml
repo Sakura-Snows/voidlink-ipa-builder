@@ -47,47 +47,30 @@ jobs:
           test "$(plutil -extract DTSDKName raw "$app/Info.plist")" = iphonesimulator27.2
           echo "APP=$app" >> "$GITHUB_ENV"
 
-      - name: Start a clean iPhone Duo simulator
-        timeout-minutes: 9
+      - name: Start a dedicated iPhone Duo simulator with iOS 27.1
+        timeout-minutes: 5
         run: |
           set -euo pipefail
-          python3 - <<'PY'
-          import json, os, subprocess, sys
-          sim = ["xcrun", "simctl"]
-          devices = json.loads(subprocess.check_output(
-              sim + ["list", "devices", "available", "-j"]))["devices"]
-          targets = [(runtime, d["deviceTypeIdentifier"])
-                     for runtime in sorted(devices, reverse=True)
-                     for d in devices[runtime] if d["name"] == "iPhone Duo"]
-          for runtime, model in targets:
-              print("Creating iPhone Duo with", runtime, flush=True)
-              try:
-                  device = subprocess.check_output(
-                      sim + ["create", "VoidLink Duo", model, runtime],
-                      text=True, timeout=40).strip()
-                  boot = subprocess.run(sim + ["bootstatus", device, "-b"],
-                      text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180)
-                  print(boot.stdout[-800:], flush=True)
-                  if boot.returncode or "Data Migration Failed" in boot.stdout:
-                      subprocess.run(sim + ["shutdown", device], timeout=30)
-                      continue
-                  with open(os.environ["GITHUB_ENV"], "a") as out:
-                      print("SIM=" + device, file=out)
-                  break
-              except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
-                  print(error, flush=True)
-          else:
-              sys.exit("No iPhone Duo runtime finished booting")
-          PY
+          # A failed 27.2 migration leaves CoreSimulator unresponsive. Select the
+          # dedicated Duo runtime up front instead of retrying on a wedged host.
+          device=$(xcrun simctl create "VoidLink Duo" \
+            com.apple.CoreSimulator.SimDeviceType.iPhone-Duo \
+            com.apple.CoreSimulator.SimRuntime.iOS-27-1)
+          echo "SIM=$device" >> "$GITHUB_ENV"
+          xcrun simctl bootstatus "$device" -b | tee "$RUNNER_TEMP/boot.log"
+          if grep -q 'Data Migration Failed' "$RUNNER_TEMP/boot.log"; then
+            echo '::warning::The simulator reported a data migration failure. Checking actual app launch.'
+          fi
 
       - name: Launch VoidLink and capture the active panel
-        timeout-minutes: 4
+        timeout-minutes: 6
         run: |
           set -euo pipefail
           bundle=$(plutil -extract CFBundleIdentifier raw "$APP/Info.plist")
           xcrun simctl install "$SIM" "$APP"
           launch=$(xcrun simctl launch "$SIM" "$bundle")
           echo "$launch"
+          echo "LAUNCHED=true" >> "$GITHUB_ENV"
           sleep 8
           mkdir -p "$RUNNER_TEMP/preview"
           cd "$RUNNER_TEMP/preview"
@@ -100,7 +83,7 @@ jobs:
           sips -g pixelWidth -g pixelHeight *.png
 
       - name: Upload simulator screenshots
-        if: always()
+        if: always() && env.LAUNCHED == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: VoidLink-Duo-Preview
