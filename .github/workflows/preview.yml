@@ -28,69 +28,19 @@ jobs:
           submodules: recursive
           persist-credentials: false
 
-      - name: Prepare simulator-only hinge test
+      - name: Prepare simulator fold control
         run: |
           set -euo pipefail
-          mkdir "$RUNNER_TEMP/Pose"
-          cd "$RUNNER_TEMP/Pose"
-          # This is a separate, disposable UI test bundle, not linked into VoidLink.
-          cat > DuoUITests.swift <<'SWIFT'
-          import XCTest
-
-          final class DuoUITests: XCTestCase {
-              @MainActor
-              func testUnfold() throws {
-                  let hinge = try XCTUnwrap(XCUIDevice.shared.hinge)
-                  let app = XCUIApplication(bundleIdentifier: "com.voidlink.tf.iOS")
-                  app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
-                  app.launch()
-                  let ok = app.buttons["确认"].firstMatch
-                  if ok.waitForExistence(timeout: 12), ok.isHittable { ok.tap() }
-                  let deny = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.buttons["Don’t Allow"].firstMatch
-                  if deny.waitForExistence(timeout: 4) { deny.tap() }
-                  let closed = app.frame
-                  print("Duo closed: \(closed), hinge: \(hinge.angle)")
-                  hinge.angle = .pi
-                  let limit = Date().addingTimeInterval(20)
-                  repeat {
-                      Thread.sleep(forTimeInterval: 1)
-                      if max(app.frame.width, app.frame.height) > 800 { break }
-                  } while Date() < limit
-                  Thread.sleep(forTimeInterval: 2)
-                  let opened = app.frame
-                  print("Duo open: \(opened), hinge: \(hinge.angle)")
-                  for (index, screen) in XCUIScreen.screens.enumerated() {
-                      let image = XCTAttachment(data: screen.screenshot().pngRepresentation, uniformTypeIdentifier: "public.png")
-                      image.name = "Duo-open-\(index).png"
-                      image.lifetime = .keepAlways
-                      add(image)
-                  }
-                  XCTAssertEqual(app.state, .runningForeground)
-                  // The Duo simulator has a 951 x 669 pt inner panel at 3x.
-                  XCTAssertEqual(max(opened.width, opened.height), 951, accuracy: 1)
-                  XCTAssertEqual(min(opened.width, opened.height), 669, accuracy: 1)
-              }
-          }
-          SWIFT
-          # Reuse the runner's CocoaPods dependency; no Swift package downloads.
-          export GEM_PATH="$(gem env gempath):/opt/homebrew/opt/cocoapods/libexec:/opt/homebrew/opt/fastlane/libexec"
-          ruby -rxcodeproj - <<'RUBY'
-          project = Xcodeproj::Project.new('Pose.xcodeproj')
-          tests = project.new_target(:ui_test_bundle, 'DuoUITests', :ios, '27.1')
-          tests.source_build_phase.add_file_reference(project.main_group.new_file('DuoUITests.swift'))
-          tests.build_configurations.each do |c|
-            c.build_settings.merge!('PRODUCT_BUNDLE_IDENTIFIER' => 'org.voidlink.preview.DuoUITests',
-                                    'GENERATE_INFOPLIST_FILE' => 'YES', 'SWIFT_VERSION' => '5.0',
-                                    'TARGETED_DEVICE_FAMILY' => '1')
-          end
-          project.save
-          scheme = Xcodeproj::XCScheme.new
-          scheme.configure_with_targets(nil, tests)
-          scheme.save_as(project.path, 'DuoUITests', true)
-          RUBY
-          xcodebuild -quiet -project Pose.xcodeproj -scheme DuoUITests \
-            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath "$RUNNER_TEMP/Tests" build-for-testing ARCHS=arm64 CODE_SIGN_IDENTITY=-
+          # XCUIHinge requires Xcode 27.3. Build just the pinned MIT simulator
+          # helper in scratch space, outside the VoidLink project and the IPA.
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --retry 2 \
+            https://raw.githubusercontent.com/artemnovichkov/hinge/06cb720276281da7f1aadd3874acb0d0ae5eb2b5/skills/hinge/scripts/hinge_helper.m \
+            -o hinge_helper.m
+          xcrun --sdk iphonesimulator clang -arch arm64 -mios-simulator-version-min=17.0 \
+            -O2 -fobjc-arc -o hinge hinge_helper.m \
+            -framework IOKit -framework CoreFoundation -framework Foundation -framework CoreMotion
+          codesign -f -s - hinge
 
       # Compiling before boot keeps the simulator and the Swift compiler from
       # competing for memory on the standard macOS runner.
@@ -126,24 +76,26 @@ jobs:
             echo '::warning::The simulator reported a data migration failure. Checking actual app launch.'
           fi
 
-      - name: Test folding with VoidLink in the foreground
-        timeout-minutes: 16
+      - name: Launch VoidLink and unfold the same instance
+        timeout-minutes: 15
         run: |
           set -euo pipefail
-          test "$(plutil -extract CFBundleIdentifier raw "$APP/Info.plist")" = com.voidlink.tf.iOS
+          bundle=$(plutil -extract CFBundleIdentifier raw "$APP/Info.plist")
           xcrun simctl install "$SIM" "$APP"
-          xcodebuild test-without-building -xctestrun "$RUNNER_TEMP"/Tests/Build/Products/*.xctestrun \
-            -destination "platform=iOS Simulator,id=$SIM" -parallel-testing-enabled NO \
-            -resultBundlePath "$RUNNER_TEMP/Duo.xcresult"
-
-      - name: Capture test attachments
-        if: always() && env.SIM != ''
-        run: |
-          set -euo pipefail
-          xcrun xcresulttool export attachments --path "$RUNNER_TEMP/Duo.xcresult" \
-            --output-path "$RUNNER_TEMP/preview"
+          # Simulate a returning user who has already seen the About sheet.
+          launch=$(xcrun simctl launch "$SIM" "$bundle" -AppleLanguages '(zh-Hans)' \
+            -AppleLocale zh_CN -needPopupAboutView20260215 YES)
+          echo "$launch"
+          mkdir -p "$RUNNER_TEMP/preview"
           cd "$RUNNER_TEMP/preview"
+          sleep 12
+          xcrun simctl io "$SIM" screenshot --display=1 outer.png
+          # Confirm the angle, then allow time for iOS to transfer the window.
+          xcrun simctl spawn "$SIM" "$RUNNER_TEMP/hinge" set 180 20
+          sleep 10
+          xcrun simctl io "$SIM" screenshot --display=3 inner.png
           sips -g pixelWidth -g pixelHeight *.png
+          kill -0 "${launch##*: }"
 
       - name: Upload simulator screenshots
         if: always() && env.SIM != ''

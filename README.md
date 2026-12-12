@@ -10,6 +10,6 @@
 
 选用旧工具链 26 时仍可从 `VoidLink-iOS-Release` 下载原命名的 `VoidLink.ipa`。
 
-**只检查界面**：在 Actions 单独运行 **Preview VoidLink on iPhone Duo**。将真机包 `Source.txt` 中上游源码链接末尾的提交号填入 `revision`，即可用 Xcode 27.2 编译同一版源码，在 iOS 27.1 的 Duo 专用模拟器上测试。截图保存在 `VoidLink-Duo-Preview`，未点亮的屏幕可能为黑色。模拟器检查不会重新生成真机包。
+**只检查界面**：在 Actions 单独运行 **Preview VoidLink on iPhone Duo**。将真机包 `Source.txt` 中上游源码链接末尾的提交号填入 `revision`，即可用 Xcode 27.2 编译同一版源码，在 iOS 27.1 的 Duo 模拟器上测试。预览按已看过首次介绍页的状态启动，先截取外屏，再展开同一应用截取内屏。下载 `VoidLink-Duo-Preview` 对比 `outer.png` 和 `inner.png`。预览仅在临时运行器里编译和使用[固定版本的 hinge 模拟器工具](https://github.com/artemnovichkov/hinge/tree/06cb720276281da7f1aadd3874acb0d0ae5eb2b5)，不修改或重新生成真机包。
 
 工作流在标准 macOS 运行器上编译 [VoidLink 的 Integration 分支](https://github.com/The-Fried-Fish/VoidLink-previously-moonlight-zwm/tree/Integration) 及其子模块，不修改应用源码。真机 IPA 为未签名的非官方 Release 包，不使用 Apple 账号、证书或描述文件。上游项目采用 [GPL-3.0](https://github.com/The-Fried-Fish/VoidLink-previously-moonlight-zwm/blob/Integration/LICENSE.txt)；构建产物附带许可证和记录源码提交、子模块版本、工具链及构建链接的 `Source.txt`。
