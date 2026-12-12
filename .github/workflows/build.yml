@@ -2,16 +2,37 @@ name: Build VoidLink IPA
 
 on:
   workflow_dispatch:
+    inputs:
+      xcode:
+        description: 'Xcode 版本：Duo 请选择 27.2，26 为旧版工具链'
+        type: choice
+        required: true
+        default: '27.2'
+        options: ['27.2', '26']
+      duo_preview:
+        description: '额外在 iPhone Duo 模拟器启动并截图（仅限 27.2）'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   iphone:
-    name: iPhone · Release · unsigned
-    runs-on: macos-26
+    name: iPhone · Xcode ${{ inputs.xcode }} · Release · unsigned
+    runs-on: ${{ inputs.xcode == '26' && 'macos-26' || 'xcode-27' }}
     timeout-minutes: 35
+    env:
+      IPA_NAME: ${{ inputs.xcode == '26' && 'VoidLink.ipa' || 'VoidLink-Duo.ipa' }}
     steps:
+      - name: Select Xcode 27.2 for the Duo display and hinge APIs
+        if: inputs.xcode != '26'
+        run: |
+          set -euo pipefail
+          export DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer
+          test "$(xcrun --sdk iphoneos --show-sdk-version)" = 27.2
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+
       - name: Fetch VoidLink and its pinned submodules
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -29,6 +50,8 @@ jobs:
             echo "Source: https://github.com/The-Fried-Fish/VoidLink-previously-moonlight-zwm/tree/$(git rev-parse HEAD)"
             echo "Build: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
             xcodebuild -version
+            xcrun swiftc -version
+            echo "iOS SDK: $(xcrun --sdk iphoneos --show-sdk-version)"
             git submodule status --recursive
           } | tee "$RUNNER_TEMP/out/Source.txt"
           cp LICENSE.txt "$RUNNER_TEMP/out/LICENSE.txt"
@@ -61,20 +84,75 @@ jobs:
           exe="$app/$(plutil -extract CFBundleExecutable raw "$plist")"
           test -x "$exe"
           xcrun lipo "$exe" -verify_arch arm64
+          # The SDK linked into the executable determines Duo compatibility mode.
+          # Editing Info.plist or raising the minimum deployment target isn't enough.
+          if [[ "$IPA_NAME" = VoidLink-Duo.ipa ]]; then
+            test "$(plutil -extract DTSDKName raw "$plist")" = iphoneos27.2
+            build_info=$(xcrun vtool -show-build "$exe")
+            echo "$build_info" | tee -a out/Source.txt
+            test "$(awk '$1 == "sdk" {print $2}' <<< "$build_info")" = 27.2
+          fi
           test ! -e "$app/embedded.mobileprovision"
           test ! -e "$app/_CodeSignature"
-          zip -qry out/VoidLink.ipa Payload
-          unzip -tq out/VoidLink.ipa
+          zip -qry "out/$IPA_NAME" Payload
+          unzip -tq "out/$IPA_NAME"
           {
-            echo '### VoidLink.ipa · iOS arm64 · Release'
+            echo "### $IPA_NAME · iOS arm64 · Release"
             cat out/Source.txt
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload IPA with license and exact source reference
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: VoidLink-iOS-Release
+          name: ${{ inputs.xcode == '26' && 'VoidLink-iOS-Release' || 'VoidLink-Duo-Release' }}
           path: ${{ runner.temp }}/out/
           if-no-files-found: error
           compression-level: 0
+          retention-days: 1
+
+      - name: Launch a separate Release build on iPhone Duo
+        if: inputs.duo_preview && inputs.xcode == '27.2'
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          xcrun simctl list devices available | grep -i -E 'iOS 27|iPhone Duo'
+          device=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          for runtime in sorted(devices, reverse=True):
+              for d in devices[runtime]:
+                  if d["name"] == "iPhone Duo":
+                      print(d["udid"])
+                      sys.exit(0)
+          sys.exit("No available iPhone Duo simulator")')
+          xcrun simctl bootstatus "$device" -b
+          data="$RUNNER_TEMP/DuoSimulator"
+          xcodebuild -quiet -project VoidLink.xcodeproj -scheme VoidLink \
+            -configuration Release -sdk iphonesimulator \
+            -destination "platform=iOS Simulator,id=$device" \
+            -derivedDataPath "$data" build CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" \
+            CODE_SIGN_IDENTITY=- CODE_SIGN_ENTITLEMENTS=""
+          app="$data/Build/Products/Release-iphonesimulator/VoidLink.app"
+          bundle=$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")
+          xcrun simctl install "$device" "$app"
+          launch=$(xcrun simctl launch "$device" "$bundle")
+          echo "$launch"
+          sleep 8
+          mkdir -p "$RUNNER_TEMP/preview"
+          cd "$RUNNER_TEMP/preview"
+          xcrun simctl io "$device" screenshot active.png
+          # An inactive panel can be black. Keep the actual captures for review.
+          for display in 1 3; do
+            xcrun simctl io "$device" screenshot --display="$display" "display-$display.png" \
+              || echo "::warning::Panel $display not available on this runtime"
+          done
+          kill -0 "${launch##*: }"
+
+      - name: Upload simulator screenshots separately from the device IPA
+        if: always() && inputs.duo_preview && inputs.xcode == '27.2'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: VoidLink-Duo-Preview
+          path: ${{ runner.temp }}/preview/*.png
+          if-no-files-found: warn
           retention-days: 1

@@ -1,7 +1,13 @@
 # VoidLink · iPhone 自用构建
 
-在 **Actions → Build VoidLink IPA → Run workflow** 手动发起构建。任务会拉取 [VoidLink 的 Integration 分支](https://github.com/The-Fried-Fish/VoidLink-previously-moonlight-zwm/tree/Integration) 和对应子模块，在标准 macOS 运行器上编译 iPhone 真机 Release 版。
+在 **Actions → Build VoidLink IPA → Run workflow** 手动发起构建。iPhone Duo 使用默认的 **Xcode 27.2**。在本次运行的 **Artifacts** 下载 `VoidLink-Duo-Release`，解压外层 ZIP，将 `VoidLink-Duo.ipa` 拖入 Sideloadly 签名。产物保留 1 天，下载后可直接复用 IPA 续签。
 
-构建成功后，在本次运行的 **Artifacts** 下载 `VoidLink-iOS-Release`，解压外层 ZIP，把其中的 `VoidLink.ipa` 拖进本机的 Sideloadly 签名安装。构建产物保留 1 天。续签时可以复用已保存的 IPA，更新源码才需要重新构建。
+更新已安装的版本时，请使用原 Apple 账号、相同的 Bundle ID 和自动续签选项，直接覆盖安装。这样 Sideloadly 会[更新续签缓存](https://sideloadly.io/faq)。新旧 IPA 的文件名不同，但仍是同一个应用。
 
-这不是官方发行版。工作流不使用 Apple 账号、证书或描述文件，不修改应用功能。上游项目采用 [GPL-3.0](https://github.com/The-Fried-Fish/VoidLink-previously-moonlight-zwm/blob/Integration/LICENSE.txt)；构建产物附带许可证及 `Source.txt`，其中列出本次对应的源码提交、子模块版本和构建记录。
+### 为什么要换 SDK
+
+使用 iOS 26 SDK 构建的应用在 Duo 展开时会被系统限制在内屏中央。按[苹果的适配说明](https://developer.apple.com/iphone-duo/prepare/)，使用 iOS 27.1 或更高版本的 SDK 才能完整利用两块屏幕。Duo 构建会核对应用 Info.plist 和主可执行文件中的 SDK 版本，均须为 27.2。串流视频是否留黑边还取决于主机输出的宽高比。
+
+需要查看启动效果时，可勾选 `duo_preview`。工作流会在上传真机包后，用同一份源码另编模拟器版本，并将启动截图保存为独立的 `VoidLink-Duo-Preview`。未点亮的屏幕可能为黑色。选用旧工具链 26 时仍可从 `VoidLink-iOS-Release` 下载原命名的 `VoidLink.ipa`。
+
+工作流在标准 macOS 运行器上编译 [VoidLink 的 Integration 分支](https://github.com/The-Fried-Fish/VoidLink-previously-moonlight-zwm/tree/Integration) 及其子模块，不修改应用源码。真机 IPA 为未签名的非官方 Release 包，不使用 Apple 账号、证书或描述文件。上游项目采用 [GPL-3.0](https://github.com/The-Fried-Fish/VoidLink-previously-moonlight-zwm/blob/Integration/LICENSE.txt)；构建产物附带许可证和记录源码提交、子模块版本、工具链及构建链接的 `Source.txt`。
