@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       revision:
-        description: '上游版本。填写真机包 Source.txt 中的提交号可核对同一份源码。'
+        description: '填 Duo-Plus 测试圆角保护；填上游提交号或分支预览原版首页。'
         default: Integration
         required: true
         type: string
@@ -24,9 +24,24 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: The-Fried-Fish/VoidLink-previously-moonlight-zwm
-          ref: ${{ inputs.revision }}
+          ref: ${{ inputs.revision == 'Duo-Plus' && '741a8c43729eb94aa598090ee062b2998d2991a1' || inputs.revision }}
           submodules: recursive
           persist-credentials: false
+
+      - name: Fetch the Duo Plus patch and simulator-only checks
+        if: inputs.revision == 'Duo-Plus'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: .duo-builder
+          sparse-checkout: duo-plus
+          persist-credentials: false
+
+      - name: Apply the device patch, then add the simulator probe
+        if: inputs.revision == 'Duo-Plus'
+        run: |
+          set -euo pipefail
+          bash .duo-builder/duo-plus/apply.sh
+          python3 .duo-builder/duo-plus/preview/attach.py
 
       - name: Prepare simulator fold control
         run: |
@@ -77,6 +92,7 @@ jobs:
           fi
 
       - name: Launch VoidLink and unfold the same instance
+        if: inputs.revision != 'Duo-Plus'
         timeout-minutes: 15
         run: |
           set -euo pipefail
@@ -97,11 +113,16 @@ jobs:
           sips -g pixelWidth -g pixelHeight *.png
           kill -0 "${launch##*: }"
 
-      - name: Upload simulator screenshots
+      - name: Check window poses, video bounds, input alignment and settings
+        if: inputs.revision == 'Duo-Plus'
+        timeout-minutes: 15
+        run: bash .duo-builder/duo-plus/preview/check.sh
+
+      - name: Upload simulator screenshots and calibration reports
         if: always() && env.SIM != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: VoidLink-Duo-Preview
-          path: ${{ runner.temp }}/preview/*.png
+          path: ${{ runner.temp }}/preview/
           if-no-files-found: warn
           retention-days: 1

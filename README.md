@@ -22,6 +22,13 @@ Plus 以[首次 Duo 构建的源码](https://github.com/The-Fried-Fish/VoidLink-
 
 使用 iOS 26 SDK 构建的应用在 Duo 展开时会被系统限制在内屏中央。按[苹果的适配说明](https://developer.apple.com/iphone-duo/prepare/)，使用 iOS 27.1 或更高版本的 SDK 才能完整利用两块屏幕。Duo 构建会核对应用 Info.plist 和主可执行文件中的 SDK 版本，均须为 27.2。串流视频是否留黑边还取决于主机输出的宽高比。
 
-**只检查界面**：在 Actions 单独运行 **Preview VoidLink on iPhone Duo**。将真机包 `Source.txt` 中上游源码链接末尾的提交号填入 `revision`，即可用 Xcode 27.2 编译同一版源码，在 iOS 27.1 的 Duo 模拟器上测试。预览按已看过首次介绍页的状态启动，先截取外屏，再展开同一应用截取内屏。下载 `VoidLink-Duo-Preview` 对比 `outer.png` 和 `inner.png`。预览仅在临时运行器里编译和使用[固定版本的 hinge 模拟器工具](https://github.com/artemnovichkov/hinge/tree/06cb720276281da7f1aadd3874acb0d0ae5eb2b5)，不修改或重新生成真机包。
+### 在模拟器里检查
+
+在 Actions 单独运行 **Preview VoidLink on iPhone Duo**，使用 Xcode 27.2 和 iOS 27.1 的 Duo 模拟器。下载 `VoidLink-Duo-Preview` 查看结果。
+
+- `revision` 填 `Duo-Plus`：应用与真机包相同的补丁，再插入仅限模拟器的校准画面。在同一进程中检查外屏、完全展开、半展开、合上、再次展开。每次保留截图和视频图层、输入区域、17 个采样位置的测量结果。设置测试使用实际视频设置项，覆盖开关、滑块边界、手柄步进和重新读取设置。图中四个叉号是定位标记，不需要连接电脑主机。
+- `revision` 填上游提交号或分支名：预览原版首页，对比 `outer.png` 和 `inner.png`。
+
+预览只在临时运行器里编译并使用[固定版本的 hinge 模拟器工具](https://github.com/artemnovichkov/hinge/tree/06cb720276281da7f1aadd3874acb0d0ae5eb2b5)，不会修改或重新生成真机包。
 
 工作流使用标准 macOS 运行器。除 Plus 外均原样编译 [VoidLink 的 Integration 分支](https://github.com/The-Fried-Fish/VoidLink-previously-moonlight-zwm/tree/Integration) 及其子模块。真机 IPA 为未签名的非官方 Release 包，不使用 Apple 账号、证书或描述文件。上游项目及 Plus 修改采用 [GPL-3.0](https://github.com/The-Fried-Fish/VoidLink-previously-moonlight-zwm/blob/Integration/LICENSE.txt)；构建产物附带许可证和记录源码提交、子模块版本、工具链及构建链接的 `Source.txt`。
