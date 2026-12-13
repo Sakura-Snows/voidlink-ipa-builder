@@ -1,0 +1,474 @@
+VoidLink Duo Plus, modified 2026-12-13 (GPL-3.0, see upstream LICENSE.txt).
+Add fully-open corner protection, settings and matching pointer geometry.
+
+diff --git a/VoidLink/Input/OnScreenWidgetView.swift b/VoidLink/Input/OnScreenWidgetView.swift
+index ac2f3ff..68a2f4b 100644
+--- a/VoidLink/Input/OnScreenWidgetView.swift
++++ b/VoidLink/Input/OnScreenWidgetView.swift
+@@ -3929,6 +3929,18 @@ protocol MagnifierOnboardingProbe: AnyObject {
+         }
+     }
+     
++    private func sendAbsolutePadPosition(_ touch: UITouch) {
++        #if os(iOS)
++        if let stream = (functionalWidgetDelegate as? StreamFrameViewController)?.streamView,
++           stream.videoInsetFraction > 0 {
++            stream.updateCursorLocation(touch.location(in: stream), isMouse: false)
++            return
++        }
++        #endif
++        let point = touch.location(in: superview)
++        LiSendMousePositionEvent(Int16(point.x), Int16(point.y), Int16(superViewWidth), Int16(superViewHeight))
++    }
++
+     private func handleTouchPadMoveEvent (_ touches: Set<UITouch>, with event: UIEvent?){
+         guard let touch = touches.first else { return }
+         // let activeTouchesCount = UITouchUtil.touches(in: self, from: event).count
+@@ -3975,8 +3987,7 @@ protocol MagnifierOnboardingProbe: AnyObject {
+                 self.updateTouchLocation(touch: touch)
+                 break
+             case "ABSMOUSEPAD":
+-                let touchLocation = touch.location(in: self.superview)
+-                LiSendMousePositionEvent(Int16(touchLocation.x), Int16(touchLocation.y), Int16(self.superViewWidth), Int16(self.superViewHeight))
++                sendAbsolutePadPosition(touch)
+                 break
+             case "LSWHEEL", "RSWHEEL":
+                 self.handleStickWheelMove(touch: touch)
+@@ -4127,15 +4138,7 @@ protocol MagnifierOnboardingProbe: AnyObject {
+     
+     private func handleMousePadButtonActionUp(touch:UITouch?=nil){
+         let onboardingSession = mousepadOnboardingSession()
+-        if let touch = touch {
+-            let touchLocation = touch.location(in: self.superview)
+-             switch touchPadString {
+-             case "ABSMOUSEPAD":
+-                 LiSendMousePositionEvent(Int16(touchLocation.x), Int16(touchLocation.y), Int16(self.superViewWidth), Int16(self.superViewHeight))
+-             default:
+-                 break
+-             }
+-        }
++        if let touch, touchPadString == "ABSMOUSEPAD" { sendAbsolutePadPosition(touch) }
+         
+         DispatchQueue.global(qos: .default).asyncAfter(deadline: .now() + self.mouseButtonActionDelay) {
+             guard self.withMousepadOnboardingSession(onboardingSession, perform: {}) else { return }
+@@ -4195,15 +4198,7 @@ protocol MagnifierOnboardingProbe: AnyObject {
+             }
+         }
+         
+-        if let touch = touch {
+-            let touchLocation = touch.location(in: self.superview)
+-             switch touchPadString {
+-             case "ABSMOUSEPAD":
+-                 LiSendMousePositionEvent(Int16(touchLocation.x), Int16(touchLocation.y), Int16(self.superViewWidth), Int16(self.superViewHeight))
+-             default:
+-                 break
+-             }
+-        }
++        if let touch, touchPadString == "ABSMOUSEPAD" { sendAbsolutePadPosition(touch) }
+     }
+     
+     private func handleMotionControlButtonDown(){
+diff --git a/VoidLink/Input/StreamView.h b/VoidLink/Input/StreamView.h
+index da9b22d..68b2e5d 100644
+--- a/VoidLink/Input/StreamView.h
++++ b/VoidLink/Input/StreamView.h
+@@ -57,6 +57,10 @@ NS_INLINE StreamInputGeometry StreamInputGeometryMake(CGRect bounds, CGFloat asp
+ @property (weak, nonatomic) id<UserInteractionDelegate> interactionDelegate;
+ @property (assign, nonatomic) CGFloat streamAspectRatio;
+ @property (assign, atomic, readonly) StreamInputGeometry inputGeometry;
++// The stream input surface stays full size; only the centered video viewport is inset.
++@property (nonatomic, readonly) CGFloat videoInsetFraction;
++@property (nonatomic, readonly) CGRect videoViewport;
++- (BOOL)layoutLocalVideoView:(UIView *)renderView insetFraction:(CGFloat)fraction;
+ @property (assign, nonatomic) CGRect originalFrame;
+ @property (assign, nonatomic) bool widgetToolOpened;
+ @property (strong, nonatomic) OnScreenControls* onScreenControls;
+diff --git a/VoidLink/Input/StreamView.m b/VoidLink/Input/StreamView.m
+index ccf5404..5bb44e8 100644
+--- a/VoidLink/Input/StreamView.m
++++ b/VoidLink/Input/StreamView.m
+@@ -114,8 +114,29 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
+ 
+ @synthesize streamAspectRatio = _streamAspectRatio;
+ 
++- (CGRect)videoViewport {
++    CGRect bounds = self.bounds;
++    return CGRectInset(bounds, bounds.size.width * _videoInsetFraction,
++                        bounds.size.height * _videoInsetFraction);
++}
++
++- (BOOL)layoutLocalVideoView:(UIView *)renderView insetFraction:(CGFloat)fraction {
++    // The external scene owns its own frame. Do not leave a stale inset on local input.
++    if (!renderView) fraction = 0;
++    if (_videoInsetFraction == 0 && fraction == 0) return NO;
++    if (_videoInsetFraction != fraction) {
++        _videoInsetFraction = fraction;
++        [self updateInputGeometry];
++    }
++    if (!renderView || CGRectEqualToRect(renderView.frame, self.videoViewport)) return NO;
++    renderView.frame = self.videoViewport;
++    return YES;
++}
++
+ - (void)updateInputGeometry {
+-    StreamInputGeometry geometry = StreamInputGeometryMake(self.bounds, _streamAspectRatio);
++    // Fit in exactly the same rectangle as both renderers, but keep input in view coordinates.
++    StreamInputGeometry geometry = StreamInputGeometryMake(self.videoViewport, _streamAspectRatio);
++    geometry.bounds = self.bounds;
+     StreamInputGeometry previous = self.inputGeometry;
+     if (!CGRectEqualToRect(geometry.bounds, previous.bounds) ||
+         !CGRectEqualToRect(geometry.videoRect, previous.videoRect)) {
+diff --git a/VoidLink/Localization/Localizable.xcstrings b/VoidLink/Localization/Localizable.xcstrings
+index aba2d61..fabfeed 100644
+--- a/VoidLink/Localization/Localizable.xcstrings
++++ b/VoidLink/Localization/Localizable.xcstrings
+@@ -10841,6 +10841,35 @@
+         }
+       }
+     },
++    "Corner Protection (Unfolded)" : {
++      "extractionState" : "manual",
++      "localizations" : {
++        "ko" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "펼친 화면 모서리 보호"
++          }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "圆角保护（仅展开时）"
++          }
++        },
++        "zh-Hant" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "圓角保護（僅展開時）"
++          }
++        },
++        "zh-HK" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "圓角保護（僅展開時）"
++          }
++        }
++      }
++    },
+     "Could not update Top Shelf." : {
+       "extractionState" : "manual",
+       "localizations" : {
+@@ -13583,6 +13612,41 @@
+         }
+       }
+     },
++    "duoCornersStackTip" : {
++      "extractionState" : "manual",
++      "localizations" : {
++        "en" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "Only applies when iPhone Duo is fully open. Reduce the scale to move buttons away from rounded corners without changing the host resolution."
++          }
++        },
++        "ko" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "iPhone Duo를 완전히 펼쳤을 때만 적용됩니다. 화면 비율을 낮추면 모서리의 버튼이 안쪽으로 이동합니다. 호스트 해상도는 변경되지 않습니다."
++          }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "仅在 iPhone Duo 完全展开时生效。调低显示比例，让四角的按钮向内移动。不会改变电脑端分辨率。"
++          }
++        },
++        "zh-Hant" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "僅在 iPhone Duo 完全展開時生效。調低顯示比例，讓四角的按鈕向內移動。不會改變電腦端解析度。"
++          }
++        },
++        "zh-HK" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "僅在 iPhone Duo 完全展開時生效。調低顯示比例，讓四角的按鈕向內移動。不會改變電腦端解析度。"
++          }
++        }
++      }
++    },
+     "dummyPadTip" : {
+       "extractionState" : "manual",
+       "localizations" : {
+@@ -19262,6 +19326,35 @@
+         }
+       }
+     },
++    "Inner Display Scale" : {
++      "extractionState" : "manual",
++      "localizations" : {
++        "ko" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "안쪽 화면 표시 배율"
++          }
++        },
++        "zh-Hans" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "内屏画面比例"
++          }
++        },
++        "zh-Hant" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "內螢幕畫面比例"
++          }
++        },
++        "zh-HK" : {
++          "stringUnit" : {
++            "state" : "translated",
++            "value" : "內螢幕畫面比例"
++          }
++        }
++      }
++    },
+     "Insert macro" : {
+       "extractionState" : "manual",
+       "localizations" : {
+diff --git a/VoidLink/Utility/PublicUtils.swift b/VoidLink/Utility/PublicUtils.swift
+index 6bcfc51..18d8c17 100644
+--- a/VoidLink/Utility/PublicUtils.swift
++++ b/VoidLink/Utility/PublicUtils.swift
+@@ -16,6 +16,47 @@ import GameController
+ import VideoToolbox
+ import StoreKit
+ 
++/// Device-local presentation only. Never change the resolution negotiated with the host.
++@objc public final class DuoCornerProtection: NSObject {
++    private static let enabledKey = "DuoCornerProtection.enabled"
++    private static let percentKey = "DuoCornerProtection.percent"
++    @objc public static let didChangeNotification = Notification.Name("VoidLinkDuoCornerProtectionDidChange")
++    static let range = 90.0...100.0
++
++    static var enabled: Bool {
++        UserDefaults.standard.object(forKey: enabledKey) as? Bool ?? true
++    }
++
++    static func clamped(_ value: Double) -> Double {
++        min(range.upperBound, max(range.lowerBound, value.rounded()))
++    }
++
++    static var percent: Double {
++        clamped(UserDefaults.standard.object(forKey: percentKey) as? Double ?? 96)
++    }
++
++    static func save(enabled: Bool, percent: Double) {
++        let percent = clamped(percent)
++        guard enabled != self.enabled || percent != self.percent else { return }
++        UserDefaults.standard.set(enabled, forKey: enabledKey)
++        UserDefaults.standard.set(percent, forKey: percentKey)
++        NotificationCenter.default.post(name: didChangeNotification, object: nil)
++    }
++
++    /// Each edge gets half the unused width/height. Unknown and partly open are unscaled.
++    @MainActor @objc(insetFractionForWindow:)
++    public static func insetFraction(for window: UIWindow?) -> CGFloat {
++        #if os(iOS)
++        guard #available(iOS 27.1, *), PublicUtils.isIPhone,
++              window?.windowScene?.session.role == .windowApplication,
++              PublicUtils.hingeStatus == .fullyOpen, enabled else { return 0 }
++        return CGFloat(100 - percent) / 200
++        #else
++        return 0
++        #endif
++    }
++}
++
+ @objc public class PublicUtils: NSObject {
+     // MARK: - App purchase information
+ 
+@@ -191,7 +232,8 @@ import StoreKit
+             _ = initializeFoldableRAMCache()
+             completion()
+             // Foldable devices still observe live poses without gating startup.
+-            if isFoldableIPhone { installHingeStatusObservation(in: window) }
++            // An earlier launch may have timed out and stored false on a known Duo.
++            if isFoldableIPhone || isKnownFoldablePhone { installHingeStatusObservation(in: window) }
+             return
+         }
+         foldableIPhoneDetectionCallbacks.append(completion)
+@@ -239,7 +281,13 @@ import StoreKit
+                     }
+                     return
+                 }
+-                let nextStatus = HingeStatus(rawValue: hinge.status.rawValue) ?? .unknown
++                let nextStatus: HingeStatus
++                switch hinge.status {
++                case .closed: nextStatus = .closed
++                case .partiallyOpen: nextStatus = .partiallyOpen
++                case .fullyOpen: nextStatus = .fullyOpen
++                default: nextStatus = .unknown
++                }
+                 let didChange = hingeStatus != nextStatus
+                 hingeStatus = nextStatus
+                 finishFoldableIPhoneDetection(true)
+diff --git a/VoidLink/ViewControllers/SettingsSwiftUI.swift b/VoidLink/ViewControllers/SettingsSwiftUI.swift
+index f979b13..9feaa5a 100644
+--- a/VoidLink/ViewControllers/SettingsSwiftUI.swift
++++ b/VoidLink/ViewControllers/SettingsSwiftUI.swift
+@@ -232,6 +232,7 @@ enum SettingsPersistenceScope {
+ /// applied by the shared row descriptor, after this ordinary help lookup.
+ private let settingsLegacyHelpByStackIdentifier: [String: SettingsLegacyHelpContent] = [
+     // Video
++    "duoCornersStack": .init(messageKey: "duoCornersStackTip", learnMoreURLKey: nil),
+     "bitrateStack": .init(messageKey: "bitrateStackTip", learnMoreURLKey: nil),
+     "hdrStack": .init(messageKey: "hdrStackTip", learnMoreURLKey: nil),
+     "yuv444Stack": .init(messageKey: "yuv444StackTip", learnMoreURLKey: nil),
+@@ -307,6 +308,8 @@ enum SettingsItemID: String, Hashable, Identifiable {
+ 
+     case resolution = "resolutionSelectorStack"
+     case customResolution = "customResolutionStack"
++    case duoCorners = "duoCornersStack"
++    case duoVideoScale = "duoVideoScaleStack"
+     case frameRate = "fpsStack"
+     case bitrate = "bitrateStack"
+     case codec = "codecStack"
+@@ -446,6 +449,8 @@ enum SettingsItemID: String, Hashable, Identifiable {
+         switch self {
+         case .resolution: return "Resolution"
+         case .customResolution: return "Custom Resolution"
++        case .duoCorners: return "Corner Protection (Unfolded)"
++        case .duoVideoScale: return "Inner Display Scale"
+         case .frameRate: return "Frame Rate"
+         case .bitrate: return "Bitrate"
+         case .codec: return "Preferred Codec"
+@@ -1176,6 +1181,8 @@ final class SettingsItemRegistry: ObservableObject {
+ 
+     let resolution = SettingsItemModel<Int>(id: .resolution, value: 0)
+     let usesCustomResolution = SettingsItemModel<Bool>(id: .customResolution, value: false)
++    let duoCorners = SettingsItemModel<Bool>(id: .duoCorners, value: DuoCornerProtection.enabled)
++    let duoVideoScale = SettingsItemModel<Double>(id: .duoVideoScale, value: DuoCornerProtection.percent)
+     let frameRate = SettingsItemModel<Int>(id: .frameRate, value: 60)
+     let bitrate = SettingsItemModel<Double>(id: .bitrate, value: 0)
+     let bitrateSliderPosition = SettingsItemModel<Double>(id: .bitrate, value: 0)
+@@ -1317,6 +1324,8 @@ final class SettingsItemRegistry: ObservableObject {
+             // Video
+             resolution.objectWillChange,
+             usesCustomResolution.objectWillChange,
++            duoCorners.objectWillChange,
++            duoVideoScale.objectWillChange,
+             frameRate.objectWillChange,
+             bitrate.objectWillChange,
+             bitrateSliderPosition.objectWillChange,
+@@ -2404,6 +2413,10 @@ final class SettingsSession: NSObject, ObservableObject {
+ 
+     var framePacingEnabled: Bool { !usesMetal }
+ 
++    private func saveDuoCorners() {
++        DuoCornerProtection.save(enabled: itemRegistry.duoCorners.value, percent: itemRegistry.duoVideoScale.value)
++    }
++
+     /// Single declarative source for Video row identity and state rules. The
+     /// renderer, navigation registry and Favorite migration can consume this
+     /// catalog without maintaining another order or visibility list.
+@@ -2432,6 +2445,25 @@ final class SettingsSession: NSObject, ObservableObject {
+                 isAvailable: !PublicUtils.isTVOS,
+                 isVisible: { !$0.isStreaming && !$0.customResolutionOptionHidden }
+             ),
++            toggleItem(
++                \.duoCorners,
++                isAvailable: PublicUtils.isFoldableRAMCached,
++                hasInfo: true,
++                onValueChanged: { $0.saveDuoCorners() }
++            ),
++            sliderItem(
++                \.duoVideoScale,
++                setValue: { _, model, value in model.value = DuoCornerProtection.clamped(value) },
++                range: DuoCornerProtection.range,
++                valueText: { _, model in "\(Int(model.value))%" },
++                isAvailable: PublicUtils.isFoldableRAMCached,
++                isVisible: { $0.itemRegistry.duoCorners.value },
++                onValueChanged: { $0.saveDuoCorners() },
++                onNavigate: { session, forward in
++                    let model = session.itemRegistry.duoVideoScale
++                    model.value = DuoCornerProtection.clamped(model.value + (forward ? 1 : -1))
++                }
++            ),
+             pickerItem(
+                 \.frameRate,
+                 setValue: { session, model, newValue in
+diff --git a/VoidLink/ViewControllers/StreamFrameViewController.m b/VoidLink/ViewControllers/StreamFrameViewController.m
+index 2dc07ce..5abc0d0 100644
+--- a/VoidLink/ViewControllers/StreamFrameViewController.m
++++ b/VoidLink/ViewControllers/StreamFrameViewController.m
+@@ -1246,6 +1246,11 @@ static __weak StreamFrameViewController *VLSharedStreamFrameViewController = nil
+                                              selector:@selector(handleStreamAspectRatioChanged:)
+                                                  name:@"StreamAspectRatioChanged"
+                                                object:nil];
++    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
++    for (NSNotificationName name in @[PublicUtils.hingeStatusDidChangeNotification,
++                                      DuoCornerProtection.didChangeNotification, @"ScreenChanged"]) {
++        [center addObserver:self selector:@selector(videoViewportChanged:) name:name object:nil];
++    }
+ #if 0
+     // FIXME: This doesn't work reliably on iPad for some reason. Showing and hiding the keyboard
+     // several times in a row will not correctly restore the state of the UIScrollView.
+@@ -1406,8 +1411,26 @@ static __weak StreamFrameViewController *VLSharedStreamFrameViewController = nil
+     return _widgetCanvas;
+ }
+ 
++- (void)videoViewportChanged:(NSNotification *)notification {
++    // Coalesce hinge and window transitions in UIKit's next layout pass.
++    if (notification.object != self) [self.viewIfLoaded setNeedsLayout];
++}
++
++- (void)updateLocalVideoViewport {
++    if (!_streamView || !self.viewIfLoaded.window) return;
++    UIView *renderer = self.metalViewController ? self.metalViewController.view : _streamVideoRenderView;
++    UIView *localContainer = self.metalViewController ? self.view : _streamView;
++    CGFloat inset = [DuoCornerProtection insetFractionForWindow:self.view.window];
++    if (renderer.superview != localContainer) renderer = nil;
++    if ([_streamView layoutLocalVideoView:renderer insetFraction:inset] && !self.metalViewController) {
++        // Metal tracks its drawable directly. AVSampleBufferDisplayLayer needs a relayout.
++        [NSNotificationCenter.defaultCenter postNotificationName:@"ScreenChanged" object:self];
++    }
++}
++
+ - (void)viewDidLayoutSubviews {
+     [super viewDidLayoutSubviews];
++    [self updateLocalVideoViewport];
+     [_widgetCanvas updateLayoutInBounds:self.view.bounds];
+ #if !TARGET_OS_TV
+     [self bringFloatingKeyboardButtonToFront];
+@@ -1919,6 +1942,7 @@ static __weak StreamFrameViewController *VLSharedStreamFrameViewController = nil
+         } else {
+             [SceneDelegate clearExternalDisplayRenderView:renderView];
+         }
++        [self updateLocalVideoViewport];
+     }
+ #endif
+ }
+@@ -1940,12 +1964,11 @@ static __weak StreamFrameViewController *VLSharedStreamFrameViewController = nil
+     _scrollView.contentSize = viewportSize;
+     
+     if(![self isAirPlaying]){
+-        _streamVideoRenderView.bounds = contentBounds;
+-        _streamVideoRenderView.frame = _streamView.bounds;
++        _streamVideoRenderView.frame = _streamView.videoViewport;
+ 
+         // Handle resize for meetal renderer
+         if ([_settings.renderingBackend intValue] == RENDER_METAL && self.metalViewController) {
+-            self.metalViewController.view.frame = self.view.bounds;
++            self.metalViewController.view.frame = _streamView.videoViewport;
+             [self.metalViewController.view setNeedsLayout];
+             [self.metalViewController.view layoutIfNeeded];
+             Log(LOG_I, @"Updated Metal view bounds after resize");
+@@ -1981,6 +2004,7 @@ static __weak StreamFrameViewController *VLSharedStreamFrameViewController = nil
+ }
+ 
+ - (void)applicationDidBecomeActive:(NSNotification *)notification {
++    [self.viewIfLoaded setNeedsLayout];
+     [Connection resetSysAudioPlaybackCooldown];
+     appDidEnterBackgroundWithoutPip = false;
+     PublicUtils.appDidEnterBackground = false;

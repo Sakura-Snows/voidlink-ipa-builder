@@ -4,11 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       xcode:
-        description: 'Xcode 版本：Duo 请选择 27.2，26 为旧版工具链'
+        description: '27.2-duo-plus：圆角保护；27.2：上游原版；26：旧版工具链'
         type: choice
         required: true
         default: '27.2'
-        options: ['27.2', '26']
+        options: ['27.2', '27.2-duo-plus', '26']
 
 permissions:
   contents: read
@@ -19,7 +19,7 @@ jobs:
     runs-on: ${{ inputs.xcode == '26' && 'macos-26' || 'xcode-27' }}
     timeout-minutes: 35
     env:
-      IPA_NAME: ${{ inputs.xcode == '26' && 'VoidLink.ipa' || 'VoidLink-Duo.ipa' }}
+      IPA_NAME: ${{ inputs.xcode == '26' && 'VoidLink.ipa' || inputs.xcode == '27.2-duo-plus' && 'VoidLink-Duo-Plus.ipa' || 'VoidLink-Duo.ipa' }}
     steps:
       - name: Select Xcode 27.2 for the Duo display and hinge APIs
         if: inputs.xcode != '26'
@@ -33,9 +33,25 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: The-Fried-Fish/VoidLink-previously-moonlight-zwm
-          ref: Integration
+          ref: ${{ inputs.xcode == '27.2-duo-plus' && '741a8c43729eb94aa598090ee062b2998d2991a1' || 'Integration' }}
           submodules: recursive
           persist-credentials: false
+
+      - name: Fetch the Duo Plus changes from this workflow revision
+        if: inputs.xcode == '27.2-duo-plus'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: .duo-builder
+          sparse-checkout: duo-plus
+          persist-credentials: false
+
+      - name: Apply the Duo Plus patch
+        if: inputs.xcode == '27.2-duo-plus'
+        run: |
+          set -euo pipefail
+          bash .duo-builder/duo-plus/apply.sh
+          mkdir -p "$RUNNER_TEMP/out"
+          cp .duo-builder/duo-plus/{corners.patch,apply.sh} "$RUNNER_TEMP/out/"
 
       - name: Record the source and check the Metal compiler
         run: |
@@ -45,6 +61,10 @@ jobs:
             echo "VoidLink for iPhone / Release / unsigned"
             echo "Source: https://github.com/The-Fried-Fish/VoidLink-previously-moonlight-zwm/tree/$(git rev-parse HEAD)"
             echo "Build: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            if [[ "$IPA_NAME" == VoidLink-Duo-Plus.ipa ]]; then
+              echo "Modified for Duo: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/tree/$GITHUB_SHA/duo-plus"
+              echo "From the source checkout above with submodules: bash /path/to/apply.sh (keep corners.patch alongside it)"
+            fi
             xcodebuild -version
             xcrun swiftc -version
             echo "iOS SDK: $(xcrun --sdk iphoneos --show-sdk-version)"
@@ -82,11 +102,18 @@ jobs:
           xcrun lipo "$exe" -verify_arch arm64
           # The SDK linked into the executable determines Duo compatibility mode.
           # Editing Info.plist or raising the minimum deployment target isn't enough.
-          if [[ "$IPA_NAME" = VoidLink-Duo.ipa ]]; then
+          if [[ "$IPA_NAME" != VoidLink.ipa ]]; then
             test "$(plutil -extract DTSDKName raw "$plist")" = iphoneos27.2
             build_info=$(xcrun vtool -show-build "$exe")
             echo "$build_info" | tee -a out/Source.txt
             test "$(awk '$1 == "sdk" {print $2}' <<< "$build_info")" = 27.2
+          fi
+          if [[ "$IPA_NAME" == VoidLink-Duo-Plus.ipa ]]; then
+            test "$(plutil -extract CFBundleIdentifier raw "$plist")" = com.voidlink.tf.iOS
+            test "$(plutil -extract CFBundleVersion raw "$plist")" = "$GITHUB_RUN_NUMBER"
+            plutil -p "$app/zh-Hans.lproj/Localizable.strings" | grep -F '圆角保护'
+            LC_ALL=C grep -aFq 'VoidLinkDuoCornerProtectionDidChange' "$exe"
+            if LC_ALL=C grep -aFq 'VLDuoSimulatorProbe' "$exe"; then exit 1; fi
           fi
           test ! -e "$app/embedded.mobileprovision"
           test ! -e "$app/_CodeSignature"
@@ -100,7 +127,7 @@ jobs:
       - name: Upload IPA with license and exact source reference
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: ${{ inputs.xcode == '26' && 'VoidLink-iOS-Release' || 'VoidLink-Duo-Release' }}
+          name: ${{ inputs.xcode == '26' && 'VoidLink-iOS-Release' || inputs.xcode == '27.2-duo-plus' && 'VoidLink-Duo-Plus-Release' || 'VoidLink-Duo-Release' }}
           path: ${{ runner.temp }}/out/
           if-no-files-found: error
           compression-level: 0

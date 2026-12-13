@@ -1,0 +1,4 @@
+*.patch text eol=lf -whitespace
+*.sh text eol=lf
+*.swift text eol=lf
+*.m text eol=lf
